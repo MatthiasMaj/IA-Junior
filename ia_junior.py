@@ -24,6 +24,7 @@ from pathlib import Path
 
 from PIL import Image
 import requests
+from llama_backend import EmbeddedLlamaServer, find_llama_server
 from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QIcon, QTextCharFormat, QTextCursor
 from PyQt6.QtWidgets import (
@@ -76,6 +77,8 @@ DATA_DIR = _get_data_dir()
 PROFILES_DIR = DATA_DIR / "profils"
 ACTIVE_PROFILE_FILE = DATA_DIR / "profil_actif.txt"
 MEMORY_PATH = DATA_DIR / "memoire.md"  # compatibilité héritée / profil par défaut
+GGUF_PATH = DATA_DIR / "ia-junior-kidz-q4_k_m.gguf"
+_EMBEDDED_SERVER = EmbeddedLlamaServer(num_ctx=NUM_CTX)
 
 TEXT_EXTS = {".txt", ".md", ".csv", ".json", ".py", ".html", ".xml", ".log"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
@@ -333,6 +336,9 @@ def _log_parent(role: str, text: str) -> None:
 
 
 def _unload_model() -> None:
+    if _EMBEDDED_SERVER.proc is not None:
+        _EMBEDDED_SERVER.stop()
+        return
     try:
         requests.post(
             f"{OLLAMA_BASE}/api/generate",
@@ -481,6 +487,9 @@ class WarmupWorker(QThread):
     ready_sig = pyqtSignal(bool, str)
 
     def run(self) -> None:
+        if _EMBEDDED_SERVER.is_healthy():
+            self.ready_sig.emit(True, "Je suis réveillé et prêt à discuter !")
+            return
         try:
             resp = requests.post(
                 f"{OLLAMA_BASE}/api/generate",
@@ -490,7 +499,7 @@ class WarmupWorker(QThread):
             resp.raise_for_status()
             self.ready_sig.emit(True, "Je suis réveillé et prêt à discuter !")
         except requests.ConnectionError:
-            self.ready_sig.emit(False, "Oups, Ollama n’est pas démarré.")
+            self.ready_sig.emit(False, "Oups, le moteur IA local n’est pas démarré.")
         except Exception as exc:
             self.ready_sig.emit(False, f"Petit souci au démarrage : {exc}")
 
@@ -540,20 +549,40 @@ class JuniorWorker(QThread):
                 in_thinking = False
                 started_answer = False
 
-                with requests.post(OLLAMA_URL, json=payload, stream=True, timeout=240) as resp:
-                    resp.raise_for_status()
-                    for line in resp.iter_lines(decode_unicode=True):
+                if _EMBEDDED_SERVER.is_healthy():
+                    tc_map: dict[int, dict] = {}
+                    for chunk in _EMBEDDED_SERVER.chat_stream(
+                        self.messages,
+                        max_tokens=NUM_PREDICT,
+                        temperature=0.45,
+                        tools=TOOLS_SCHEMA,
+                        enable_thinking=self.show_thinking,
+                        timeout=240,
+                    ):
                         if self._stop:
                             break
-                        if not line:
+                        choices = chunk.get("choices") or []
+                        if not choices:
                             continue
-                        chunk = json.loads(line)
-                        msg = chunk.get("message", {})
+                        delta = choices[0].get("delta") or {}
 
-                        if msg.get("tool_calls"):
-                            tool_calls.extend(msg["tool_calls"])
+                        for tc_delta in delta.get("tool_calls") or []:
+                            idx = tc_delta.get("index", 0)
+                            entry = tc_map.setdefault(
+                                idx,
+                                {
+                                    "id": tc_delta.get("id", f"call_{idx}"),
+                                    "type": "function",
+                                    "function": {"name": "", "arguments": ""},
+                                },
+                            )
+                            fn_d = tc_delta.get("function") or {}
+                            if fn_d.get("name"):
+                                entry["function"]["name"] += fn_d["name"]
+                            if fn_d.get("arguments"):
+                                entry["function"]["arguments"] += fn_d["arguments"]
 
-                        thought = msg.get("thinking", "")
+                        thought = delta.get("reasoning_content") or ""
                         if thought and self.show_thinking:
                             if not in_thinking:
                                 self.thinking_start.emit()
@@ -561,7 +590,7 @@ class JuniorWorker(QThread):
                                 self.status_sig.emit("think", "Je réfléchis fort")
                             self.thinking_chunk.emit(thought)
 
-                        token = msg.get("content", "")
+                        token = delta.get("content") or ""
                         if token:
                             if in_thinking:
                                 self.thinking_end.emit()
@@ -573,8 +602,44 @@ class JuniorWorker(QThread):
                             content_parts.append(token)
                             self.answer_chunk.emit(token)
 
-                        if chunk.get("done"):
-                            break
+                    if tc_map:
+                        tool_calls = [tc_map[k] for k in sorted(tc_map)]
+                else:
+                    with requests.post(OLLAMA_URL, json=payload, stream=True, timeout=240) as resp:
+                        resp.raise_for_status()
+                        for line in resp.iter_lines(decode_unicode=True):
+                            if self._stop:
+                                break
+                            if not line:
+                                continue
+                            chunk = json.loads(line)
+                            msg = chunk.get("message", {})
+
+                            if msg.get("tool_calls"):
+                                tool_calls.extend(msg["tool_calls"])
+
+                            thought = msg.get("thinking", "")
+                            if thought and self.show_thinking:
+                                if not in_thinking:
+                                    self.thinking_start.emit()
+                                    in_thinking = True
+                                    self.status_sig.emit("think", "Je réfléchis fort")
+                                self.thinking_chunk.emit(thought)
+
+                            token = msg.get("content", "")
+                            if token:
+                                if in_thinking:
+                                    self.thinking_end.emit()
+                                    in_thinking = False
+                                if not started_answer:
+                                    self.answer_start.emit()
+                                    started_answer = True
+                                    self.status_sig.emit("write", "J’écris ma réponse")
+                                content_parts.append(token)
+                                self.answer_chunk.emit(token)
+
+                            if chunk.get("done"):
+                                break
 
                 if in_thinking:
                     self.thinking_end.emit()
@@ -664,32 +729,51 @@ class JuniorSummarizeWorker(QThread):
         )
         try:
             parts: list[str] = []
-            with requests.post(
-                OLLAMA_URL,
-                json={
-                    "model": LOCKED_MODEL,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "stream": True,
-                    "think": False,
-                    "options": {"num_ctx": NUM_CTX, "num_predict": 320, "temperature": 0.2},
-                },
-                stream=True,
-                timeout=(10, 600),
-            ) as resp:
-                resp.raise_for_status()
-                for line in resp.iter_lines(decode_unicode=True):
-                    if not line:
+            if _EMBEDDED_SERVER.is_healthy():
+                for chunk in _EMBEDDED_SERVER.chat_stream(
+                    [{"role": "user", "content": prompt}],
+                    max_tokens=320,
+                    temperature=0.2,
+                    enable_thinking=False,
+                    timeout=300,
+                ):
+                    choices = chunk.get("choices") or []
+                    if not choices:
                         continue
-                    chunk = json.loads(line)
-                    tok = chunk.get("message", {}).get("content", "")
+                    tok = (choices[0].get("delta") or {}).get("content") or ""
                     if tok:
                         parts.append(tok)
                         if len(parts) % 8 == 0:
                             self.progress_sig.emit(
                                 f"Je prépare un petit résumé… ({sum(len(x) for x in parts)} car.)"
                             )
-                    if chunk.get("done"):
-                        break
+            else:
+                with requests.post(
+                    OLLAMA_URL,
+                    json={
+                        "model": LOCKED_MODEL,
+                        "messages": [{"role": "user", "content": prompt}],
+                        "stream": True,
+                        "think": False,
+                        "options": {"num_ctx": NUM_CTX, "num_predict": 320, "temperature": 0.2},
+                    },
+                    stream=True,
+                    timeout=(10, 600),
+                ) as resp:
+                    resp.raise_for_status()
+                    for line in resp.iter_lines(decode_unicode=True):
+                        if not line:
+                            continue
+                        chunk = json.loads(line)
+                        tok = chunk.get("message", {}).get("content", "")
+                        if tok:
+                            parts.append(tok)
+                            if len(parts) % 8 == 0:
+                                self.progress_sig.emit(
+                                    f"Je prépare un petit résumé… ({sum(len(x) for x in parts)} car.)"
+                                )
+                        if chunk.get("done"):
+                            break
             summary = "".join(parts).strip()[:MAX_MEMORY_CHARS]
             if not summary:
                 self.done_sig.emit("", "Résumé vide.")
@@ -1506,6 +1590,51 @@ class ModelDownloadWorker(QThread):
 
     def run(self) -> None:
         try:
+            embedded_bin = find_llama_server()
+            if embedded_bin is not None:
+                # === MODE TOUT-EN-UN (llama-server embarqué, ZÉRO Ollama requis) ===
+                DATA_DIR.mkdir(parents=True, exist_ok=True)
+                if not GGUF_PATH.exists() or GGUF_PATH.stat().st_size < 1_000_000_000:
+                    existing = GGUF_PATH.stat().st_size if GGUF_PATH.exists() else 0
+                    headers = {"Range": f"bytes={existing}-"} if existing > 0 else {}
+                    with requests.get(HF_GGUF_URL, headers=headers, stream=True, timeout=60) as resp:
+                        if resp.status_code != 416:
+                            resp.raise_for_status()
+                            if existing > 0 and resp.status_code == 206:
+                                mode = "ab"
+                                total = existing + int(resp.headers.get("Content-Length", "0"))
+                            else:
+                                mode = "wb"
+                                existing = 0
+                                total = int(resp.headers.get("Content-Length", "0"))
+                            done = existing
+                            with GGUF_PATH.open(mode) as fh:
+                                for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                                    if self._stop:
+                                        self.done_sig.emit(False, "Téléchargement mis en pause (il reprendra automatiquement).")
+                                        return
+                                    if not chunk:
+                                        continue
+                                    fh.write(chunk)
+                                    done += len(chunk)
+                                    if total > 0:
+                                        pct = min(90, int(done / total * 90))
+                                        self.progress_sig.emit(
+                                            pct,
+                                            f"Téléchargement du modèle « For Kidz » : {done/1e9:.2f} / {total/1e9:.2f} Go",
+                                        )
+                                    else:
+                                        self.progress_sig.emit(45, f"Téléchargement : {done/1e9:.2f} Go")
+                self.progress_sig.emit(94, "Démarrage du moteur IA intégré (quelques secondes)…")
+                ok, msg = _EMBEDDED_SERVER.start(GGUF_PATH)
+                if not ok:
+                    self.done_sig.emit(False, msg)
+                    return
+                self.progress_sig.emit(100, "IA Junior est prêt !")
+                self.done_sig.emit(True, "")
+                return
+
+            # === MODE REPLI OLLAMA (dev / source sans binaire embarqué) ===
             # 1. Démarrer Ollama si installé mais éteint
             if not _ollama_is_running():
                 if not shutil.which("ollama"):
@@ -1624,8 +1753,8 @@ class FirstRunSetupDialog(QDialog):
         layout.addWidget(title)
 
         self.info_lbl = QLabel(
-            "Au premier lancement, l’application configure le moteur local Ollama "
-            "et télécharge le modèle français « For Kidz » (~3,4 Go, une seule fois)."
+            "Tout-en-un : l’application télécharge automatiquement le modèle français "
+            "« For Kidz » (~3,4 Go, une seule fois) et démarre son moteur IA intégré."
         )
         self.info_lbl.setWordWrap(True)
         self.info_lbl.setStyleSheet("color: #334155; font-size: 12px;")
@@ -1707,8 +1836,11 @@ def main() -> None:
     if icon_path.exists():
         app.setWindowIcon(QIcon(str(icon_path)))
 
-    # Assistant automatique au 1er lancement (si Ollama est éteint ou le modèle absent)
-    if not (_ollama_is_running() and _ollama_has_model(LOCKED_MODEL)):
+    # Assistant automatique au lancement (mode tout-en-un llama-server ou repli Ollama)
+    ready = _EMBEDDED_SERVER.is_healthy() or (
+        find_llama_server() is None and _ollama_is_running() and _ollama_has_model(LOCKED_MODEL)
+    )
+    if not ready:
         setup_dlg = FirstRunSetupDialog()
         setup_dlg.exec()
 
