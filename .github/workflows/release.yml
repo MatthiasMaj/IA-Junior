@@ -1,4 +1,4 @@
-name: Build & Release IA Junior (Win / macOS / Linux)
+name: Build & Release IA Junior (Tout-en-un Win / macOS / Linux)
 
 on:
   push:
@@ -8,6 +8,9 @@ on:
 
 permissions:
   contents: write
+
+env:
+  LLAMA_TAG: b13837
 
 jobs:
   build:
@@ -33,47 +36,135 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install dependencies
+      - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller
 
-      - name: Build executable (Windows)
+      - name: Download llama-server (Windows x64 CPU)
         if: matrix.os == 'windows-latest'
+        shell: pwsh
         run: |
-          pyinstaller --noconfirm --windowed --onefile --name IA-Junior --add-data "ia_junior_icon.png;." ia_junior.py
+          New-Item -ItemType Directory -Force -Path llama_bin | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/ggml-org/llama.cpp/releases/download/$env:LLAMA_TAG/llama-$env:LLAMA_TAG-bin-win-cpu-x64.zip" -OutFile llama.zip
+          Expand-Archive -Path llama.zip -DestinationPath llama_extract -Force
+          Get-ChildItem -Path llama_extract -Recurse -Include "llama-server.exe","*.dll" | Copy-Item -Destination llama_bin -Force
 
-      - name: Build executable (macOS)
+      - name: Download llama-server (macOS arm64 Metal)
         if: matrix.os == 'macos-latest'
         run: |
-          pyinstaller --noconfirm --windowed --name IA-Junior --add-data "ia_junior_icon.png:." ia_junior.py
-          hdiutil create -volname "IA Junior" -srcfolder dist/IA-Junior.app -ov -format UDZO dist/IA-Junior.dmg
+          mkdir -p llama_bin llama_extract
+          curl -fsSL "https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/llama-${LLAMA_TAG}-bin-macos-arm64.tar.gz" -o llama.tar.gz
+          tar -xzf llama.tar.gz -C llama_extract
+          find llama_extract -type f \( -name "llama-server" -o -name "*.dylib" -o -name "*.metal" \) -exec cp -P {} llama_bin/ \;
+          chmod +x llama_bin/llama-server
 
-      - name: Build executable (Linux)
+      - name: Download llama-server (Linux x64 CPU)
         if: matrix.os == 'ubuntu-latest'
         run: |
-          pyinstaller --noconfirm --onefile --name IA-Junior-Linux --add-data "ia_junior_icon.png:." ia_junior.py
+          mkdir -p llama_bin llama_extract
+          curl -fsSL "https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/llama-${LLAMA_TAG}-bin-ubuntu-x64.tar.gz" -o llama.tar.gz
+          tar -xzf llama.tar.gz -C llama_extract
+          find llama_extract -type f \( -name "llama-server" -o -name "*.so*" \) -exec cp -P {} llama_bin/ \;
+          chmod +x llama_bin/llama-server
 
-      - name: Upload build artifact (Windows)
+      - name: Build installer (Windows Inno Setup -> IA-Junior-Setup.exe)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          python -c "from PIL import Image; Image.open('ia_junior_icon.png').save('ia_junior_icon.ico', sizes=[(256,256),(128,128),(64,64),(32,32),(16,16)])"
+          pyinstaller --noconfirm --windowed --onedir --name IA-Junior --icon ia_junior_icon.ico --add-data "ia_junior_icon.png;." --add-data "llama_bin;llama_bin" ia_junior.py
+          Copy-Item -Path llama_bin -Destination "dist\IA-Junior\llama_bin" -Recurse -Force
+          $iss = @"
+          [Setup]
+          AppName=IA Junior
+          AppVersion=2.0.0
+          DefaultDirName={localappdata}\Programs\IA Junior
+          DefaultGroupName=IA Junior
+          OutputDir=dist
+          OutputBaseFilename=IA-Junior-Setup
+          SetupIconFile=ia_junior_icon.ico
+          Compression=lzma
+          SolidCompression=yes
+          PrivilegesRequired=lowest
+
+          [Files]
+          Source: "dist\IA-Junior\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Icons]
+          Name: "{group}\IA Junior"; Filename: "{app}\IA-Junior.exe"
+          Name: "{userdesktop}\IA Junior"; Filename: "{app}\IA-Junior.exe"
+
+          [Run]
+          Filename: "{app}\IA-Junior.exe"; Description: "Lancer IA Junior"; Flags: nowait postinstall skipifsilent
+          "@
+          Set-Content -Path installer.iss -Value $iss -Encoding UTF8
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+
+      - name: Build installer (macOS -> IA-Junior.dmg)
+        if: matrix.os == 'macos-latest'
+        run: |
+          pyinstaller --noconfirm --windowed --name IA-Junior --add-data "ia_junior_icon.png:." --add-data "llama_bin:llama_bin" ia_junior.py
+          mkdir -p "dist/IA-Junior.app/Contents/MacOS/llama_bin"
+          cp -R llama_bin/* "dist/IA-Junior.app/Contents/MacOS/llama_bin/"
+          chmod +x "dist/IA-Junior.app/Contents/MacOS/llama_bin/llama-server"
+          hdiutil create -volname "IA Junior" -srcfolder dist/IA-Junior.app -ov -format UDZO dist/IA-Junior.dmg
+
+      - name: Build installer (Linux -> IA-Junior-Linux.deb)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          pyinstaller --noconfirm --onedir --name IA-Junior --add-data "ia_junior_icon.png:." --add-data "llama_bin:llama_bin" ia_junior.py
+          cp -a llama_bin/. dist/IA-Junior/llama_bin/
+          chmod +x dist/IA-Junior/llama_bin/llama-server dist/IA-Junior/IA-Junior
+          mkdir -p pkg/DEBIAN pkg/opt/ia-junior pkg/usr/share/applications pkg/usr/share/icons/hicolor/512x512/apps pkg/usr/bin
+          cp -a dist/IA-Junior/. pkg/opt/ia-junior/
+          cp ia_junior_icon.png pkg/usr/share/icons/hicolor/512x512/apps/ia-junior.png
+          cat > pkg/usr/bin/ia-junior <<'SH'
+          #!/bin/sh
+          exec /opt/ia-junior/IA-Junior "$@"
+          SH
+          chmod +x pkg/usr/bin/ia-junior
+          cat > pkg/usr/share/applications/ia-junior.desktop <<'DESK'
+          [Desktop Entry]
+          Type=Application
+          Name=IA Junior
+          Comment=Assistant éducatif IA 100% local (CP → 3e)
+          Exec=/usr/bin/ia-junior
+          Icon=ia-junior
+          Terminal=false
+          Categories=Education;
+          DESK
+          cat > pkg/DEBIAN/control <<'CTRL'
+          Package: ia-junior
+          Version: 2.0.0
+          Section: education
+          Priority: optional
+          Architecture: amd64
+          Maintainer: MatthiasMaj <https://github.com/MatthiasMaj/IA-Junior>
+          Description: IA Junior - Assistant educatif 100% local (CP a 3e) avec moteur llama.cpp embarque.
+          CTRL
+          dpkg-deb --build pkg dist/IA-Junior-Linux.deb
+
+      - name: Upload artifact (Windows)
         if: matrix.os == 'windows-latest'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: dist/IA-Junior.exe
+          path: dist/IA-Junior-Setup.exe
 
-      - name: Upload build artifact (macOS)
+      - name: Upload artifact (macOS)
         if: matrix.os == 'macos-latest'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: dist/IA-Junior.dmg
 
-      - name: Upload build artifact (Linux)
+      - name: Upload artifact (Linux)
         if: matrix.os == 'ubuntu-latest'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: dist/IA-Junior-Linux
+          path: dist/IA-Junior-Linux.deb
 
   release:
     needs: build
@@ -89,6 +180,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            artifacts/IA-Junior-Windows/IA-Junior.exe
+            artifacts/IA-Junior-Windows/IA-Junior-Setup.exe
             artifacts/IA-Junior-macOS/IA-Junior.dmg
-            artifacts/IA-Junior-Linux/IA-Junior-Linux
+            artifacts/IA-Junior-Linux/IA-Junior-Linux.deb
