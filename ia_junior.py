@@ -36,6 +36,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMainWindow,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QTextEdit,
     QVBoxLayout,
@@ -1463,15 +1464,254 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
 
+def _resource_path(name: str) -> Path:
+    """Résout un fichier embarqué (PyInstaller --onefile ou exécution normale)."""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return base / name
+
+
+def _ollama_is_running() -> bool:
+    try:
+        r = requests.get(f"{OLLAMA_BASE}/api/tags", timeout=2.5)
+        return r.status_code == 200
+    except Exception:
+        return False
+
+
+def _ollama_has_model(model_name: str = LOCKED_MODEL) -> bool:
+    try:
+        r = requests.get(f"{OLLAMA_BASE}/api/tags", timeout=3.0)
+        if r.status_code != 200:
+            return False
+        models = r.json().get("models", [])
+        target_base = model_name.split(":")[0]
+        return any(
+            m.get("name", "") == model_name or m.get("name", "").split(":")[0] == target_base
+            for m in models
+        )
+    except Exception:
+        return False
+
+
+class ModelDownloadWorker(QThread):
+    progress_sig = pyqtSignal(int, str)  # (percent 0..100, status_text)
+    done_sig = pyqtSignal(bool, str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._stop = False
+
+    def stop(self) -> None:
+        self._stop = True
+
+    def run(self) -> None:
+        try:
+            # 1. Démarrer Ollama si installé mais éteint
+            if not _ollama_is_running():
+                if not shutil.which("ollama"):
+                    self.done_sig.emit(False, "Ollama n’est pas encore installé sur cet ordinateur.")
+                    return
+                self.progress_sig.emit(0, "Démarrage du moteur local Ollama…")
+                try:
+                    kwargs: dict = {
+                        "stdout": subprocess.DEVNULL,
+                        "stderr": subprocess.DEVNULL,
+                    }
+                    if sys.platform.startswith("win"):
+                        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW  # type: ignore[attr-defined]
+                    subprocess.Popen(["ollama", "serve"], **kwargs)
+                except Exception as exc:
+                    self.done_sig.emit(False, f"Impossible de démarrer Ollama : {exc}")
+                    return
+                import time as _t
+
+                for _ in range(25):
+                    if self._stop:
+                        return
+                    if _ollama_is_running():
+                        break
+                    _t.sleep(0.5)
+                if not _ollama_is_running():
+                    self.done_sig.emit(False, "Ollama met trop de temps à démarrer. Ouvre-le puis clique sur Réessayer.")
+                    return
+
+            if _ollama_has_model(LOCKED_MODEL):
+                self.progress_sig.emit(100, "Modèle déjà prêt !")
+                self.done_sig.emit(True, "")
+                return
+
+            # 2. Télécharger le GGUF depuis Hugging Face (avec reprise)
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            gguf_path = DATA_DIR / "ia-junior-kidz-q4_k_m.gguf"
+            existing = gguf_path.stat().st_size if gguf_path.exists() else 0
+            headers = {"Range": f"bytes={existing}-"} if existing > 0 else {}
+            with requests.get(HF_GGUF_URL, headers=headers, stream=True, timeout=60) as resp:
+                if resp.status_code == 416:
+                    pass
+                else:
+                    resp.raise_for_status()
+                    if existing > 0 and resp.status_code == 206:
+                        mode = "ab"
+                        total = existing + int(resp.headers.get("Content-Length", "0"))
+                    else:
+                        mode = "wb"
+                        existing = 0
+                        total = int(resp.headers.get("Content-Length", "0"))
+                    done = existing
+                    with gguf_path.open(mode) as fh:
+                        for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                            if self._stop:
+                                self.done_sig.emit(False, "Téléchargement mis en pause (il reprendra là où il s’est arrêté).")
+                                return
+                            if not chunk:
+                                continue
+                            fh.write(chunk)
+                            done += len(chunk)
+                            if total > 0:
+                                pct = min(92, int(done / total * 92))
+                                self.progress_sig.emit(
+                                    pct,
+                                    f"Téléchargement du modèle « For Kidz » : {done/1e9:.2f} / {total/1e9:.2f} Go",
+                                )
+                            else:
+                                self.progress_sig.emit(50, f"Téléchargement : {done/1e9:.2f} Go")
+
+            # 3. Créer le modèle dans Ollama
+            self.progress_sig.emit(95, "Finalisation dans Ollama (quelques secondes)…")
+            modelfile_path = DATA_DIR / "Modelfile"
+            modelfile_path.write_text(
+                f'FROM "{gguf_path}"\n'
+                "PARAMETER temperature 0.4\n"
+                "PARAMETER top_p 0.9\n"
+                "PARAMETER repeat_penalty 1.1\n"
+                f"PARAMETER num_ctx {NUM_CTX}\n"
+                'SYSTEM "Tu es IA Junior, un assistant éducatif français pour les enfants et collégiens (du CP à la 3e)."\n',
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                ["ollama", "create", LOCKED_MODEL, "-f", str(modelfile_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res.returncode != 0:
+                err = (res.stderr or res.stdout or "Erreur ollama create").strip()
+                self.done_sig.emit(False, f"Échec de l’import dans Ollama : {err[:240]}")
+                return
+
+            self.progress_sig.emit(100, "IA Junior est prêt !")
+            self.done_sig.emit(True, "")
+        except Exception as exc:
+            self.done_sig.emit(False, f"Erreur pendant l’installation : {exc}")
+
+
+class FirstRunSetupDialog(QDialog):
+    """Assistant automatique au 1er lancement (Ollama + téléchargement du modèle GGUF)."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Installation d’IA Junior (1er lancement)")
+        self.resize(500, 230)
+        self.worker: ModelDownloadWorker | None = None
+        self.ok_ready = False
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+
+        title = QLabel("Bienvenue dans IA Junior 🌟")
+        title.setStyleSheet("font-size: 17px; font-weight: bold; color: #0f766e;")
+        layout.addWidget(title)
+
+        self.info_lbl = QLabel(
+            "Au premier lancement, l’application configure le moteur local Ollama "
+            "et télécharge le modèle français « For Kidz » (~3,4 Go, une seule fois)."
+        )
+        self.info_lbl.setWordWrap(True)
+        self.info_lbl.setStyleSheet("color: #334155; font-size: 12px;")
+        layout.addWidget(self.info_lbl)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        layout.addWidget(self.progress)
+
+        self.status_lbl = QLabel("Vérification en cours…")
+        self.status_lbl.setWordWrap(True)
+        self.status_lbl.setStyleSheet("color: #475569; font-size: 11px;")
+        layout.addWidget(self.status_lbl)
+
+        btn_row = QHBoxLayout()
+        self.ollama_btn = QPushButton("Installer Ollama")
+        self.ollama_btn.clicked.connect(self._open_ollama)
+        self.ollama_btn.setVisible(False)
+        btn_row.addWidget(self.ollama_btn)
+
+        btn_row.addStretch()
+
+        self.retry_btn = QPushButton("Démarrer / Réessayer")
+        self.retry_btn.clicked.connect(self._start_setup)
+        btn_row.addWidget(self.retry_btn)
+
+        self.skip_btn = QPushButton("Passer")
+        self.skip_btn.clicked.connect(self.reject)
+        btn_row.addWidget(self.skip_btn)
+        layout.addLayout(btn_row)
+
+        QTimer.singleShot(250, self._start_setup)
+
+    def _open_ollama(self) -> None:
+        import webbrowser
+
+        webbrowser.open("https://ollama.com/download")
+
+    def _start_setup(self) -> None:
+        if self.worker and self.worker.isRunning():
+            return
+        self.ollama_btn.setVisible(False)
+        self.retry_btn.setEnabled(False)
+        self.status_lbl.setText("Vérification d’Ollama et du modèle…")
+        self.worker = ModelDownloadWorker()
+        self.worker.progress_sig.connect(self._on_progress)
+        self.worker.done_sig.connect(self._on_done)
+        self.worker.start()
+
+    def _on_progress(self, pct: int, text: str) -> None:
+        self.progress.setValue(pct)
+        self.status_lbl.setText(text)
+
+    def _on_done(self, ok: bool, err: str) -> None:
+        self.retry_btn.setEnabled(True)
+        if ok:
+            self.ok_ready = True
+            self.accept()
+            return
+        self.status_lbl.setText(f"⚠️ {err}")
+        if "pas encore installé" in err.lower():
+            self.ollama_btn.setVisible(True)
+
+    def closeEvent(self, event) -> None:
+        if self.worker and self.worker.isRunning():
+            self.worker.stop()
+            self.worker.wait(2000)
+        super().closeEvent(event)
+
+
 def main() -> None:
     # Sous Ubuntu Wayland, utiliser XWayland (xcb) permet au compagnon de se balader sur l'écran
     if os.environ.get("DISPLAY") and "QT_QPA_PLATFORM" not in os.environ:
         os.environ["QT_QPA_PLATFORM"] = "xcb"
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    icon_path = Path(__file__).resolve().parent / "ia_junior_icon.png"
+    icon_path = _resource_path("ia_junior_icon.png")
     if icon_path.exists():
         app.setWindowIcon(QIcon(str(icon_path)))
+
+    # Assistant automatique au 1er lancement (si Ollama est éteint ou le modèle absent)
+    if not (_ollama_is_running() and _ollama_has_model(LOCKED_MODEL)):
+        setup_dlg = FirstRunSetupDialog()
+        setup_dlg.exec()
+
     win = MainWindow()
     win.show()
     sys.exit(app.exec())
