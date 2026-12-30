@@ -99,23 +99,23 @@
         <div class="download-grid">
           <article id="card-windows" class="download-card">
             <div class="os-title">Windows</div>
-            <p class="os-meta">Windows 10 / 11 (64 bits) · <code>IA-Junior.exe</code></p>
-            <a href="https://github.com/MatthiasMaj/IA-Junior/releases/latest/download/IA-Junior.exe" class="btn btn-primary btn-full">Télécharger pour Windows</a>
-            <span class="release-tag">Release officielle GitHub</span>
+            <p class="os-meta">Windows 10 / 11 (64 bits) · <code>IA-Junior-Setup.exe</code></p>
+            <a href="https://github.com/MatthiasMaj/IA-Junior/releases/latest/download/IA-Junior-Setup.exe" class="btn btn-primary btn-full">Télécharger pour Windows</a>
+            <span class="release-tag">Installateur tout-en-un (zéro prérequis)</span>
           </article>
 
           <article id="card-mac" class="download-card">
             <div class="os-title">macOS</div>
             <p class="os-meta">Apple Silicon (M1–M6) · <code>IA-Junior.dmg</code></p>
             <a href="https://github.com/MatthiasMaj/IA-Junior/releases/latest/download/IA-Junior.dmg" class="btn btn-primary btn-full">Télécharger pour macOS</a>
-            <span class="release-tag">Release officielle GitHub</span>
+            <span class="release-tag">Application tout-en-un (zéro prérequis)</span>
           </article>
 
           <article id="card-linux" class="download-card">
             <div class="os-title">Linux</div>
-            <p class="os-meta">Ubuntu / Debian / Fedora · <code>IA-Junior-Linux</code></p>
-            <a href="https://github.com/MatthiasMaj/IA-Junior/releases/latest/download/IA-Junior-Linux" class="btn btn-secondary btn-full">Télécharger pour Linux</a>
-            <span class="release-tag">Release officielle GitHub</span>
+            <p class="os-meta">Ubuntu / Debian (64 bits) · <code>IA-Junior-Linux.deb</code></p>
+            <a href="https://github.com/MatthiasMaj/IA-Junior/releases/latest/download/IA-Junior-Linux.deb" class="btn btn-secondary btn-full">Télécharger pour Linux</a>
+            <span class="release-tag">Paquet tout-en-un (double-clic)</span>
           </article>
         </div>
 
@@ -223,22 +223,22 @@
     (function () {
       const releases = {
         windows: {
-          label: "Télécharger pour Windows (.exe)",
-          url: "https://github.com/MatthiasMaj/IA-Junior/releases/latest/download/IA-Junior.exe",
+          label: "Télécharger pour Windows (Setup.exe)",
+          url: "https://github.com/MatthiasMaj/IA-Junior/releases/latest/download/IA-Junior-Setup.exe",
           cardId: "card-windows",
-          note: "Système détecté : Windows · Les autres versions restent disponibles ci-dessous.",
+          note: "Système détecté : Windows · Installateur tout-en-un (aucun logiciel tiers requis).",
         },
         mac: {
           label: "Télécharger pour macOS (.dmg)",
           url: "https://github.com/MatthiasMaj/IA-Junior/releases/latest/download/IA-Junior.dmg",
           cardId: "card-mac",
-          note: "Système détecté : macOS · Les autres versions restent disponibles ci-dessous.",
+          note: "Système détecté : macOS · Application tout-en-un (aucun logiciel tiers requis).",
         },
         linux: {
-          label: "Télécharger pour Linux",
-          url: "https://github.com/MatthiasMaj/IA-Junior/releases/latest/download/IA-Junior-Linux",
+          label: "Télécharger pour Linux (.deb)",
+          url: "https://github.com/MatthiasMaj/IA-Junior/releases/latest/download/IA-Junior-Linux.deb",
           cardId: "card-linux",
-          note: "Système détecté : Linux · Les autres versions restent disponibles ci-dessous.",
+          note: "Système détecté : Linux · Paquet tout-en-un (double-clic, aucun logiciel tiers requis).",
         },
       };
 
