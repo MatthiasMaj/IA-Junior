@@ -1105,106 +1105,147 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(
             """
             QWidget#root {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                    stop:0 #eef4ff, stop:0.5 #f5f3ff, stop:1 #ecfeff);
-                font-family: "Sans Serif";
+                background-color: #fffbf2;
+                font-family: "Nunito", "Fredoka", "Sans Serif";
             }
-            QFrame#headerCard, QFrame#inputCard {
+            QFrame#headerCard {
                 background: #ffffff;
-                border: 1px solid #dbe4f0;
+                border: 2px solid #182230;
+                border-bottom: 4px solid #182230;
+                border-right: 4px solid #182230;
+                border-radius: 16px;
+            }
+            QFrame#inputCard {
+                background: #fff3cd;
+                border: 2px solid #182230;
+                border-bottom: 4px solid #182230;
+                border-right: 4px solid #182230;
                 border-radius: 16px;
             }
             QTextEdit#chatBox {
                 background: #ffffff;
-                color: #1e293b;
-                border: 1px solid #dbe4f0;
+                color: #182230;
+                border: 2px solid #182230;
+                border-bottom: 4px solid #182230;
+                border-right: 4px solid #182230;
                 border-radius: 16px;
                 padding: 14px;
                 font-size: 14px;
             }
             QPlainTextEdit#inputBox {
-                background: #f8fafc;
-                color: #0f172a;
-                border: 1px solid #cbd5e1;
+                background: #fffdf7;
+                color: #182230;
+                border: 2px solid #182230;
                 border-radius: 12px;
-                padding: 8px 10px;
+                padding: 8px 12px;
                 font-size: 13px;
             }
             QPlainTextEdit#inputBox:focus {
-                border: 2px solid #6366f1;
+                border: 2.5px solid #2563eb;
                 background: #ffffff;
             }
             QPushButton#chipBtn {
                 background: #ffffff;
-                color: #334155;
-                border: 1px solid #cbd5e1;
+                color: #182230;
+                border: 2px solid #182230;
+                border-bottom: 3px solid #182230;
                 border-radius: 14px;
                 padding: 6px 12px;
                 font-size: 12px;
-                font-weight: 600;
+                font-weight: 700;
             }
             QPushButton#chipBtn:hover {
-                background: #e0e7ff;
-                border-color: #6366f1;
-                color: #3730a3;
+                background: #facc15;
+                color: #182230;
             }
             QPushButton#thinkBtn {
-                background: #f8fafc;
-                color: #475569;
-                border: 1px solid #cbd5e1;
+                background: #ffffff;
+                color: #182230;
+                border: 2px solid #182230;
+                border-bottom: 3px solid #182230;
                 border-radius: 14px;
                 padding: 6px 12px;
                 font-size: 12px;
-                font-weight: 600;
+                font-weight: 700;
+            }
+            QPushButton#thinkBtn:hover {
+                background: #fef08a;
             }
             QPushButton#thinkBtn:checked {
-                background: #e0e7ff;
-                color: #3730a3;
-                border: 2px solid #6366f1;
+                background: #34d399;
+                color: #182230;
+                border: 2px solid #182230;
+                border-bottom: 3px solid #182230;
             }
             QPushButton#resetBtn {
-                background: #f1f5f9;
-                color: #475569;
-                border: 1px solid #cbd5e1;
+                background: #fecdd3;
+                color: #182230;
+                border: 2px solid #182230;
+                border-bottom: 3px solid #182230;
                 border-radius: 14px;
                 padding: 6px 12px;
                 font-size: 12px;
+                font-weight: 700;
             }
             QPushButton#resetBtn:hover {
-                background: #e2e8f0;
+                background: #fb7185;
+                color: #ffffff;
             }
             QPushButton#sendBtn {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                    stop:0 #6366f1, stop:1 #0d9488);
+                background: #2563eb;
                 color: #ffffff;
-                border: none;
+                border: 2px solid #182230;
+                border-bottom: 4px solid #182230;
+                border-right: 3px solid #182230;
                 border-radius: 14px;
                 font-size: 13px;
                 font-weight: bold;
             }
             QPushButton#sendBtn:hover {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                    stop:0 #4f46e5, stop:1 #0f766e);
+                background: #1d4ed8;
+            }
+            QPushButton#sendBtn:pressed {
+                background: #1e40af;
+                border-bottom: 2px solid #182230;
+                border-right: 2px solid #182230;
             }
             QPushButton#stopBtn {
-                background: #ef4444;
+                background: #fb7185;
                 color: #ffffff;
-                border: none;
+                border: 2px solid #182230;
+                border-bottom: 4px solid #182230;
                 border-radius: 14px;
                 font-size: 13px;
                 font-weight: bold;
+            }
+            QDialog {
+                background-color: #fffbf2;
+                color: #182230;
+            }
+            QProgressBar {
+                background: #ffffff;
+                border: 2px solid #182230;
+                border-radius: 10px;
+                text-align: center;
+                font-weight: bold;
+                color: #182230;
+                min-height: 22px;
+            }
+            QProgressBar::chunk {
+                background: #34d399;
+                border-radius: 7px;
             }
             """
         )
 
     def _welcome(self) -> None:
-        self._append_styled("🤖 IA Junior\n", "#4f46e5", bold=True, size=12)
+        self._append_styled("🤖 IA Junior\n", "#2563eb", bold=True, size=12)
         self._append_styled(
             "Salut ! Je suis là pour t’aider à apprendre, comprendre tes devoirs, "
             "explorer la science ou inventer des histoires. "
             "Je peux aussi faire des recherches web sécurisées si besoin.\n\n"
             "Astuce : ne me donne jamais ton vrai nom, ton adresse ou tes mots de passe !\n",
-            "#475569",
+            "#182230",
             size=11,
         )
 
